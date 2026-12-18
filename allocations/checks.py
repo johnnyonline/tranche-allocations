@@ -5,11 +5,11 @@ import datetime as dt
 import math
 from dataclasses import dataclass, field
 
-from allocations.config import DEFAULT_EXIT_DAYS, YIELD_TYPES, Dependency, Rules, Scenario, Strategy, Use, Vault
+from allocations.config import DEFAULT_EXIT_DAYS, Dependency, Rules, Scenario, Strategy, Use, Vault
 
 OK, WARNING, NEEDS_DATA, BREACH, NA = "OK", "Warning", "Needs data", "Breach", "n/a"
 SEVERITY = {NA: 0, OK: 1, WARNING: 2, NEEDS_DATA: 3, BREACH: 4}
-TRANCHE_TOLERANCE = 0.01  # warn if the tranche sizes are further than this from TVL
+TRANCHE_TOLERANCE = 0.01  # how far the tranche sizes can be from TVL and still count as the whole vault
 
 
 class MoveError(Exception):
@@ -29,12 +29,12 @@ class Missing:
 class Rule:
     number: int
     description: str
-    unit: str  # how value and limit read: junior | tvl | fixed | amount | share | rate | days
+    unit: str  # how value and limit read: junior | tvl | instant | amount | share | days
     sign: str  # what OK means: value ≤, ≥ or > limit
     value: float | None = None
     limit: float | None = None
     status: str = NA
-    worst: list[str] = field(default_factory=list)  # rules 1, 2, 3, 10 and 12: the worst item they check
+    worst: list[str] = field(default_factory=list)  # rules 1 to 4 and 9: the worst item they check
     missing: list[Missing] = field(default_factory=list)
 
 
@@ -61,7 +61,7 @@ class DependencyRow:
 
 @dataclass
 class GroupRow:
-    """Rule 12: everything at risk score `score` or riskier."""
+    """Rule 4: everything at risk score `score` or riskier."""
 
     score: int
     shares: dict[str, float]  # strategy id -> how much of it counts toward the group
@@ -82,7 +82,7 @@ class CapRow:
     strategy: Strategy
     cap: float
     rule: int | None  # what sets the cap
-    dependency: str | None  # or the risk group, for rule 12
+    dependency: str | None  # or the risk group, for rule 4
 
 
 @dataclass
@@ -98,31 +98,40 @@ class Report:
     vault: Vault
     today: dt.date
     tvl: float
-    junior: float
-    owed: float
-    tranche_sizes: float
+    leaving: float  # junior capital in cooldown, which isn't counted
+    tranched: float  # tranche money, without what is leaving
+    junior_capital: float
+    junior: float  # the vault loss that would use up all junior capital
+    instant: float  # what can leave the vault without a cooldown
     rules: list[Rule]
     dependencies: list[DependencyRow]
     groups: list[GroupRow]
     scenarios: list[ScenarioRow]
-    reliable: dict[str, tuple[float, float]]  # yield type -> (amount, reliable yield a year)
-    break_even_low: float | None
-    max_fixed_target: float | None
     caps: list[CapRow]
 
     @property
-    def tranches_add_up(self) -> bool:
-        return abs(self.tranche_sizes - self.tvl) <= TRANCHE_TOLERANCE * self.tvl
+    def partly_tranched(self) -> bool:
+        """Whether the vault also has money outside the tranches."""
+        return self.tranched < (1 - TRANCHE_TOLERANCE) * (self.tvl - self.leaving)
+
+    @property
+    def overbooked(self) -> bool:
+        """Whether the tranches and the locked money outside them add up to more than the vault holds."""
+        booked = self.tranched + self.leaving + self.vault.locked_outside_tranches
+        return booked > (1 + TRANCHE_TOLERANCE) * self.tvl
 
 
 def run(numbers: Rules, dependencies: dict[str, Dependency], vault: Vault, today: dt.date) -> Report:
     """Runs every rule on the vault's book."""
-    strategies, margin, fixed = vault.strategies, numbers.warning_margin, vault.fixed
-    tranches = (fixed, vault.levered, vault.equity)
+    strategies, margin = vault.strategies, numbers.warning_margin
     tvl = vault.idle + sum(s.amount for s in strategies)
-    junior = vault.levered.size + vault.equity.size - (vault.junior_withdrawals_in_cooldown or 0)
-    owed = sum(t.size * t.target for t in tranches if t.target is not None)
-    junior_missing = []  # counting it as 0 can only make the junior look bigger
+    leaving = vault.junior_withdrawals_in_cooldown or 0
+    junior_capital = vault.junior + vault.equity - leaving
+    tranched = vault.senior + junior_capital
+    # The tranches only take their share of a vault loss, so `junior` is the vault loss that uses up junior capital
+    junior = junior_capital * (tvl - leaving) / tranched if tranched > 0 else 0.0
+    instant = max(tvl - vault.junior - vault.equity - vault.locked_outside_tranches, 0.0)
+    junior_missing = []  # counting it as 0 can only make junior capital look bigger
     if vault.junior_withdrawals_in_cooldown is None:
         junior_missing.append(Missing("vault", "junior_withdrawals_in_cooldown"))
 
@@ -148,62 +157,49 @@ def run(numbers: Rules, dependencies: dict[str, Dependency], vault: Vault, today
         [(row.name, row.loss, limit_3, _at_most(row.loss, limit_3, margin)) for row in scenarios],
     )
 
-    # Rule 4: reliable yield vs yield we owe
-    cover = numbers.reliable_yield_min_cover
-    reliable, missing_4 = _reliable_yield(strategies, vault.idle)
-    reliable_total = sum(y for _, y in reliable.values())
-    rule_4 = _check(
-        Rule(4, f"Reliable yield vs {cover:g}x yield we owe", "amount", "≥", missing=missing_4),
-        reliable_total,
-        cover * owed,
-        margin,
+    # Rule 4: TVL at each risk score or riskier
+    groups = _group_rows(strategies, dependencies, numbers.risk_group_max_share, tvl, margin)
+    rule_4 = _worst(
+        Rule(4, "TVL at a risk score or riskier", "tvl", "≤"),
+        [(f"risk {g.score}+", g.exposure, g.limit, g.status) for g in groups],
     )
-    variable_amount = reliable["variable"][0]
-    not_variable = reliable["locked"][1] + reliable["steady"][1]
-    break_even_low = (cover * owed - not_variable) / variable_amount if variable_amount else None
 
-    # Rule 5: how much of the yield we owe over the window is locked in
-    window = numbers.locked_in_window_days
-    locked_in, missing_5 = _locked_in(strategies, today, window)
-    rule_5 = Rule(5, f"Yield we owe over the next {window:g} days, locked in", "share", "≥")
-    if owed:
-        rule_5.missing = missing_5
-        rule_5 = _check(rule_5, locked_in / (owed * window / 365), numbers.locked_in_min_share, margin)
-
-    # Rules 6 and 7: cash for withdrawals
-    cash_now, missing_6 = _cash(strategies, vault.idle, numbers.lending_haircut, within_24h=False)
-    rule_6 = _check(
-        Rule(6, "Cash in one transaction", "fixed", "≥", missing=missing_6),
+    # Rules 5 and 6: cash for withdrawals
+    cash_now, missing_5 = _cash(strategies, vault.idle, numbers.lending_haircut, within_24h=False)
+    rule_5 = _check(
+        Rule(5, "Cash in one transaction", "instant", "≥", missing=missing_5),
         cash_now,
-        numbers.cash_one_tx_min * fixed.size,
+        numbers.cash_one_tx_min * instant,
         margin,
     )
-    cash_24h, missing_7 = _cash(strategies, vault.idle, numbers.lending_haircut, within_24h=True)
-    if vault.top_fixed_holders is None:  # only the share part is used
-        missing_7.append(Missing("vault", "top_fixed_holders"))
-    if vault.junior_withdrawals_due_7d is None:
-        missing_7.append(Missing("vault", "junior_withdrawals_due_7d"))
-    fixed_exits = max(vault.top_fixed_holders or 0, numbers.cash_24h_min * fixed.size)
-    junior_exits = vault.junior_withdrawals_due_7d or 0
-    rule_7 = _check(
-        Rule(7, "Cash within 24h", "amount", "≥", missing=missing_7), cash_24h, fixed_exits + junior_exits, margin
+    cash_24h, missing_6 = _cash(strategies, vault.idle, numbers.lending_haircut, within_24h=True)
+    if vault.top_instant_holders is None:  # only the share part is used
+        missing_6.append(Missing("vault", "top_instant_holders"))
+    if vault.withdrawals_due_7d is None:
+        missing_6.append(Missing("vault", "withdrawals_due_7d"))
+    instant_exits = max(vault.top_instant_holders or 0, numbers.cash_24h_min * instant)
+    rule_6 = _check(
+        Rule(6, "Cash within 24h", "amount", "≥", missing=missing_6),
+        cash_24h,
+        instant_exits + (vault.withdrawals_due_7d or 0),
+        margin,
     )
 
-    # Rule 8: junior size
-    rule_8 = Rule(8, "Junior as % of TVL", "share", "≥")
-    if tvl:
-        rule_8.missing = list(junior_missing)
-        rule_8 = _check(rule_8, junior / tvl, numbers.junior_min_share, margin)
+    # Rule 7: junior capital's share of the tranches
+    rule_7 = Rule(7, "Junior capital as % of tranche money", "share", "≥")
+    if tranched > 0:
+        rule_7.missing = list(junior_missing)
+        rule_7 = _check(rule_7, junior_capital / tranched, numbers.junior_min_share, margin)
 
-    # Rule 9: junior cooldown
-    rule_9 = _cooldown(vault, margin)
+    # Rule 8: junior cooldown
+    rule_8 = _cooldown(vault, margin)
 
-    # Rule 10: new strategies start small
+    # Rule 9: new strategies start small
     new = [s for s in strategies if s.added is not None and (today - s.added).days < 7 * numbers.new_strategy_weeks]
     new_limits = [numbers.new_strategy_share * _cap(s, links, rows, limit_1, None)[0] for s in new]
-    rule_10 = _worst(
+    rule_9 = _worst(
         Rule(
-            10,
+            9,
             f"New strategies vs {pct(numbers.new_strategy_share)} of their rule 1 cap",
             "amount",
             "≤",
@@ -212,39 +208,20 @@ def run(numbers: Rules, dependencies: dict[str, Dependency], vault: Vault, today
         [(s.id, s.amount, limit, _at_most(s.amount, limit, margin)) for s, limit in zip(new, new_limits)],
     )
 
-    # Rule 11: the highest fixed target rule 4 allows
-    rule_11 = Rule(11, "Fixed tranche target vs max fixed target", "rate", "≤")
-    max_fixed_target = None
-    if fixed.target is not None and fixed.size:
-        rule_11.missing = list(missing_4)
-        others_owed = owed - fixed.size * fixed.target
-        max_fixed_target = (reliable_total / cover - others_owed) / fixed.size
-        rule_11 = _check(rule_11, fixed.target, max_fixed_target, margin)
-        if rule_4.status == NEEDS_DATA:
-            rule_11.status = NEEDS_DATA
-
-    # Rule 12: TVL at each risk score or riskier
-    groups = _group_rows(strategies, dependencies, numbers.risk_group_max_share, tvl, margin)
-    rule_12 = _worst(
-        Rule(12, "TVL at a risk score or riskier", "tvl", "≤"),
-        [(f"risk {g.score}+", g.exposure, g.limit, g.status) for g in groups],
-    )
-
     return Report(
         numbers=numbers,
         vault=vault,
         today=today,
         tvl=tvl,
+        leaving=leaving,
+        tranched=tranched,
+        junior_capital=junior_capital,
         junior=junior,
-        owed=owed,
-        tranche_sizes=sum(t.size for t in tranches),
-        rules=[rule_1, rule_2, rule_3, rule_4, rule_5, rule_6, rule_7, rule_8, rule_9, rule_10, rule_11, rule_12],
+        instant=instant,
+        rules=[rule_1, rule_2, rule_3, rule_4, rule_5, rule_6, rule_7, rule_8, rule_9],
         dependencies=rows,
         groups=groups,
         scenarios=scenarios,
-        reliable=reliable,
-        break_even_low=break_even_low,
-        max_fixed_target=max_fixed_target,
         caps=[CapRow(s, *_cap(s, links, rows, limit_1, limit_2, groups)) for s in strategies],
     )
 
@@ -306,7 +283,7 @@ def _group_rows(
     tvl: float,
     margin: float,
 ) -> list[GroupRow]:
-    """Rule 12. A strategy counts toward "risk N or riskier" by the weights of its dependencies scored N or more."""
+    """Rule 4. A strategy counts toward "risk N or riskier" by the weights of its dependencies scored N or more."""
     rows = []
     for score, cap in caps.items():
         if cap is None:  # no cap
@@ -355,50 +332,8 @@ def _scenario_loss(
     return ScenarioRow(scenario.name, sum(min(hits[s.id], s.amount) for s in strategies), picked)
 
 
-def _reliable_yield(strategies: list[Strategy], idle: float) -> tuple[dict[str, tuple[float, float]], list[Missing]]:
-    """Reliable yield a year, by yield type: locked and steady at apy minus incentives, variable at its 90-day low."""
-    amounts = dict.fromkeys(YIELD_TYPES, 0.0)
-    yields = dict.fromkeys(YIELD_TYPES, 0.0)
-    missing: list[Missing] = []
-    for s in strategies:
-        if s.amount <= 0:  # nothing it could add, so nothing missing either
-            continue
-        amounts[s.yield_type] += s.amount
-        if s.yield_type in ("locked", "steady"):
-            if s.apy is None:
-                missing.append(Missing(s.id, "apy", math.inf))
-            if s.incentive_apy is None:
-                missing.append(Missing(s.id, "incentive_apy"))
-            yields[s.yield_type] += s.amount * ((s.apy or 0) - (s.incentive_apy or 0))
-        elif s.yield_type == "variable":
-            if s.apy_90d_low is None:
-                missing.append(Missing(s.id, "apy_90d_low", math.inf))
-            yields["variable"] += s.amount * (s.apy_90d_low or 0)
-    reliable = {kind: (amounts[kind], yields[kind]) for kind in YIELD_TYPES}
-    reliable["idle"] = (idle, 0.0)
-    return reliable, missing
-
-
-def _locked_in(strategies: list[Strategy], today: dt.date, window: float) -> tuple[float, list[Missing]]:
-    """Yield locked in over the window: amount × apy × days to maturity (at most the window) ÷ 365."""
-    total = 0.0
-    missing: list[Missing] = []
-    for s in strategies:
-        if s.yield_type != "locked" or s.amount <= 0:
-            continue
-        if s.maturity is None:  # assume it falls after the window
-            missing.append(Missing(s.id, "maturity"))
-            days = window
-        else:
-            days = max(0, min((s.maturity - today).days, window))
-        if s.apy is None and days > 0:
-            missing.append(Missing(s.id, "apy", math.inf))
-        total += s.amount * (s.apy or 0) * days / 365
-    return total, missing
-
-
 def _cash(strategies: list[Strategy], idle: float, haircut: float, within_24h: bool) -> tuple[float, list[Missing]]:
-    """Cash we could pay out in one transaction (rule 6) or within 24h (rule 7)."""
+    """Cash we could pay out in one transaction (rule 5) or within 24h (rule 6)."""
     total = idle
     missing: list[Missing] = []
     for s in strategies:
@@ -421,8 +356,8 @@ def _cash(strategies: list[Strategy], idle: float, haircut: float, within_24h: b
 
 
 def _cooldown(vault: Vault, margin: float) -> Rule:
-    """Rule 9: the junior cooldown must be longer than the slowest exit and the time a loss takes to show up."""
-    rule = Rule(9, "Junior cooldown vs slowest exit and loss reporting", "days", ">")
+    """Rule 8: the junior cooldown must be longer than the slowest exit and the time a loss takes to show up."""
+    rule = Rule(8, "Junior cooldown vs slowest exit and loss reporting", "days", ">")
     if vault.loss_report_days is None:
         rule.missing.append(Missing("vault", "loss_report_days"))
     days = [vault.loss_report_days or 0.0]
@@ -445,7 +380,7 @@ def _cap(
     limit_2: float | None,
     groups: list[GroupRow] | None = None,
 ) -> tuple[float, int | None, str | None]:
-    """The most the strategy could hold under rule 1 (and rules 2 and 12 if given) if everything else stays the same."""
+    """The most the strategy could hold under rule 1 (and rules 2 and 4 if given) if everything else stays the same."""
     totals = {row.name: row for row in rows}
     options: list[tuple[int, float, float, str]] = []  # (rule, room left, room used per unit held, what sets it)
     for link in links:
@@ -460,7 +395,7 @@ def _cap(
     for group in groups or []:
         share = group.shares.get(s.id, 0.0)
         room = group.limit - (group.exposure - s.amount * s.leverage * share)
-        options.append((12, room, s.leverage * share, f"risk {group.score}+"))
+        options.append((4, room, s.leverage * share, f"risk {group.score}+"))
     best: tuple[float, int | None, str | None] = (math.inf, None, None)
     for rule, room, per_unit, by in options:
         if per_unit > 0 and room / per_unit < best[0]:
@@ -504,7 +439,7 @@ def _worst(rule: Rule, items: list[tuple[str, float, float, str]]) -> Rule:
 def _needs_data(rule: Rule) -> Rule:
     """A failing rule is Needs data if its missing inputs, filled in, could fix it.
 
-    Only minimum rules (≥, >) have inputs like that: a missing input in rules 1, 2, 3 and 10 could only make them worse.
+    Only minimum rules (≥, >) have inputs like that: a missing input in rules 1 to 4 and 9 could only make them worse.
     """
     if rule.status != BREACH or rule.sign == "≤" or rule.value is None or rule.limit is None:
         return rule

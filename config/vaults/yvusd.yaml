@@ -2,25 +2,23 @@
 name: yvUSD
 asset: USD
 idle: 0
-# yvUSD isn't tranched yet: hypothetical 80% fixed / 20% junior split
+# TODO: real tranche sizes. For now a made-up 80/15/5 split of the whole vault.
 tranches:
-  fixed:   {size: 9402400, target: 0.05}
-  levered: {size: 1175300}
-  equity:  {size: 1175300}
-junior_withdrawals_in_cooldown: 0
-junior_withdrawals_due_7d: 0
-top_fixed_holders: null        # TODO
-junior_cooldown_days: 14
-loss_report_days: 7            # TODO: how long until a loss shows up in reports
+  senior: 9402400                # yvUSDs, no cooldown
+  junior: 1762950                # yvUSDj, 14-day cooldown
+  equity: 587650                 # yvUSDe, 30-day cooldown, takes losses first
+locked_outside_tranches: 0       # TODO: in the vault with a cooldown but outside the tranches (Locked yvUSD)
+junior_withdrawals_in_cooldown: 0   # junior and equity shares cooling down or in their withdrawal window
+withdrawals_due_7d: 0            # junior, equity and Locked yvUSD withdrawals due in the next 7 days
+top_instant_holders: null        # TODO: the 3 biggest holders of the senior tranche or of yvUSD directly
+junior_cooldown_days: 14         # the shortest cooldown below the senior
+loss_report_days: 7              # TODO: how long until a loss shows up in the tranches' reports
 
-# All risk scores, the loop's leverage and Grove's incentive split are placeholder guesses.
+# All risk scores and the loop's leverage are placeholder guesses.
 strategies:
   - id: morpho_og
     name: Morpho Yearn OG USDC Compounder
     amount: 7070000
-    apy: 0.0693
-    yield: variable
-    apy_90d_low: null            # TODO
     cash: lending
     withdrawable_now: null       # TODO
     dependencies: [morpho]       # TODO: add each market's collateral as {name, weight, role: collateral}
@@ -28,18 +26,12 @@ strategies:
   - id: grove_usds
     name: USDC to Grove USDS Compounder
     amount: 1000000
-    apy: 0.0518
-    incentive_apy: 0.0131        # TODO: assumes everything above the sUSDS rate is incentives
-    yield: steady
     cash: instant                # TODO: confirm same-day exit
     dependencies: [grove, sky]
 
   - id: katana_yvusdc
     name: Katana yvUSDC Compounder
     amount: 931000
-    apy: 0.0519
-    yield: variable
-    apy_90d_low: null            # TODO
     cash: other_chain
     after_bridge: lending
     withdrawable_now: null       # TODO
@@ -48,10 +40,7 @@ strategies:
   - id: stcusd_loop
     name: stcUSD/USDC Pawn Broker Looper
     amount: 890000
-    apy: 0.119
     leverage: 4                  # TODO: confirm
-    yield: variable
-    apy_90d_low: null            # TODO
     cash: dex
     sellable_24h: null           # TODO
     dependencies: [cap, pawn_broker]
@@ -59,17 +48,12 @@ strategies:
   - id: susds
     name: USDC To sUSDS Depositor
     amount: 872000
-    apy: 0.0387
-    yield: steady
     cash: instant
     dependencies: [sky]
 
   - id: pt_susds
     name: sUSDS Pendle PT Maxi
     amount: 581000
-    apy: 0.0542
-    yield: locked
-    maturity: null               # TODO
     cash: dex
     sellable_24h: null           # TODO
     tags: [pt]
@@ -78,9 +62,6 @@ strategies:
   - id: pt_usd3
     name: USD3 Pendle PT Maxi
     amount: 409000
-    apy: 0.155
-    yield: locked
-    maturity: null               # TODO
     cash: dex
     sellable_24h: null           # TODO
     tags: [pt]

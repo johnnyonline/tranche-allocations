@@ -14,7 +14,6 @@ import yaml  # type: ignore[import-untyped]
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 
-YIELD_TYPES = ("locked", "steady", "variable", "incentive")
 CASH_TYPES = ("instant", "lending", "dex", "other_chain", "locked")
 BRIDGED_CASH_TYPES = ("instant", "lending", "dex")
 DEPENDENCY_TYPES = ("protocol", "stablecoin", "chain", "collateral")
@@ -25,11 +24,6 @@ STRATEGY_FIELDS = (
     "id",
     "name",
     "amount",
-    "apy",
-    "incentive_apy",
-    "yield",
-    "apy_90d_low",
-    "maturity",
     "leverage",
     "exit_discount",
     "cash",
@@ -46,9 +40,10 @@ VAULT_FIELDS = (
     "asset",
     "idle",
     "tranches",
+    "locked_outside_tranches",
     "junior_withdrawals_in_cooldown",
-    "junior_withdrawals_due_7d",
-    "top_fixed_holders",
+    "withdrawals_due_7d",
+    "top_instant_holders",
     "junior_cooldown_days",
     "loss_report_days",
     "strategies",
@@ -67,9 +62,6 @@ class Rules:
     one_dependency_max_loss: float
     one_dependency_max_share: float
     worst_case_max_loss: float
-    reliable_yield_min_cover: float
-    locked_in_min_share: float
-    locked_in_window_days: float
     cash_one_tx_min: float
     cash_24h_min: float
     junior_min_share: float
@@ -105,11 +97,6 @@ class Strategy:
     id: str
     name: str
     amount: float
-    apy: float | None
-    incentive_apy: float | None
-    yield_type: str
-    apy_90d_low: float | None
-    maturity: dt.date | None
     leverage: float
     exit_discount: float
     cash: str
@@ -120,12 +107,6 @@ class Strategy:
     added: dt.date | None
     tags: list[str]
     dependencies: list[Use]
-
-
-@dataclass
-class Tranche:
-    size: float
-    target: float | None
 
 
 @dataclass
@@ -147,12 +128,13 @@ class Vault:
     name: str
     asset: str
     idle: float
-    fixed: Tranche
-    levered: Tranche
-    equity: Tranche
+    senior: float  # tranche sizes
+    junior: float
+    equity: float
+    locked_outside_tranches: float  # in the vault with a cooldown, but not in a tranche
     junior_withdrawals_in_cooldown: float | None
-    junior_withdrawals_due_7d: float | None
-    top_fixed_holders: float | None
+    withdrawals_due_7d: float | None
+    top_instant_holders: float | None
     junior_cooldown_days: float | None
     loss_report_days: float | None
     strategies: list[Strategy]
@@ -199,7 +181,7 @@ def _rules(data: Any) -> Rules:
     }
     numbers = {name: f.number(name) for name in names if name not in ("loss_if_it_breaks", "risk_group_max_share")}
     for name, value in numbers.items():
-        if value < 0 or (value == 0 and name in ("locked_in_window_days", "reliable_yield_min_cover")):
+        if value < 0:
             raise ConfigError(f"rules.yaml: {name} can't be {value:g}")
     return Rules(**numbers, loss_if_it_breaks=losses, risk_group_max_share=group_caps)
 
@@ -231,8 +213,7 @@ def _dependencies(data: Any) -> dict[str, Dependency]:
 
 def _vault(data: Any, where: str, dependencies: dict[str, Dependency]) -> Vault:
     f = _Fields(data, where, VAULT_FIELDS)
-    tranches = _Fields(f.get("tranches"), f"{where} tranches", ("fixed", "levered", "equity"))
-    fixed, levered, equity = (_tranche(tranches.get(k), f"{where} {k} tranche") for k in ("fixed", "levered", "equity"))
+    tranches = _Fields(f.get("tranches"), f"{where} tranches", ("senior", "junior", "equity"))
     strategies = [_strategy(s, where, dependencies) for s in f.items("strategies")]
     ids = [s.id for s in strategies]
     for sid in ids:
@@ -242,12 +223,13 @@ def _vault(data: Any, where: str, dependencies: dict[str, Dependency]) -> Vault:
         name=f.text("name"),
         asset=f.text("asset"),
         idle=f.number("idle"),
-        fixed=fixed,
-        levered=levered,
-        equity=equity,
+        senior=tranches.number("senior"),
+        junior=tranches.number("junior"),
+        equity=tranches.number("equity"),
+        locked_outside_tranches=f.number("locked_outside_tranches", 0.0),
         junior_withdrawals_in_cooldown=f.maybe("junior_withdrawals_in_cooldown"),
-        junior_withdrawals_due_7d=f.maybe("junior_withdrawals_due_7d"),
-        top_fixed_holders=f.maybe("top_fixed_holders"),
+        withdrawals_due_7d=f.maybe("withdrawals_due_7d"),
+        top_instant_holders=f.maybe("top_instant_holders"),
         junior_cooldown_days=f.maybe("junior_cooldown_days"),
         loss_report_days=f.maybe("loss_report_days"),
         strategies=strategies,
@@ -255,14 +237,8 @@ def _vault(data: Any, where: str, dependencies: dict[str, Dependency]) -> Vault:
     )
 
 
-def _tranche(data: Any, where: str) -> Tranche:
-    f = _Fields(data, where, ("size", "target"))
-    return Tranche(f.number("size"), f.maybe("target", None))
-
-
 def _strategy(data: Any, where: str, dependencies: dict[str, Dependency]) -> Strategy:
     f = _Fields(data, _named(f"{where} strategy", data, "id"), STRATEGY_FIELDS)
-    yield_type = f.choice("yield", YIELD_TYPES)
     cash = f.choice("cash", CASH_TYPES)
     after_bridge = f.choice("after_bridge", BRIDGED_CASH_TYPES) if cash == "other_chain" else None
     counts_as = after_bridge or cash
@@ -275,11 +251,6 @@ def _strategy(data: Any, where: str, dependencies: dict[str, Dependency]) -> Str
         id=f.text("id"),
         name=f.text("name"),
         amount=f.number("amount"),
-        apy=f.maybe("apy"),
-        incentive_apy=f.maybe("incentive_apy", 0.0),
-        yield_type=yield_type,
-        apy_90d_low=f.maybe("apy_90d_low", REQUIRED if yield_type == "variable" else None),
-        maturity=f.date("maturity", REQUIRED if yield_type == "locked" else None),
         leverage=f.number("leverage", 1.0),
         exit_discount=f.number("exit_discount", 0.0),
         cash=cash,
