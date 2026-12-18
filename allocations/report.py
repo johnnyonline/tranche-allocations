@@ -25,7 +25,7 @@ def full(report: Report, markdown: bool) -> str:
     )
     out.heading("Dependencies")
     out.table(
-        ["Dependency", "Exposure (% of TVL)", "Loss rate", "Loss if it breaks (% of junior)", "Status"],
+        ["Dependency", "Exposure (% of TVL)", "Loss rate", "Loss if it breaks (% of junior capital)", "Status"],
         [
             [
                 d.name,
@@ -37,7 +37,7 @@ def full(report: Report, markdown: bool) -> str:
             for d in sorted(report.dependencies, key=lambda d: -d.loss)
         ],
     )
-    out.heading("Risk groups (rule 12)")
+    out.heading("Risk groups (rule 4)")
     out.table(
         ["Risk", "Strategies", "Exposure (% of TVL)", "Limit (% of TVL)", "Status"],
         [
@@ -57,14 +57,14 @@ def full(report: Report, markdown: bool) -> str:
 
 
 def caps(report: Report, markdown: bool, header: bool = True) -> str:
-    """How much each strategy can hold under rules 1, 2 and 12."""
+    """How much each strategy can hold under rules 1, 2 and 4."""
     out = _Out(report, markdown)
     if header:
         out.header("caps")
     out.heading("Caps")
     out.paragraph(
-        "The most each strategy could hold under rules 1, 2 and 12 if everything else stays the same"
-        " (same TVL, same junior)."
+        "The most each strategy could hold under rules 1, 2 and 4 if everything else stays the same"
+        " (same TVL, same junior capital)."
     )
     rows = []
     for c in sorted(report.caps, key=lambda c: c.cap - c.strategy.amount):
@@ -121,7 +121,7 @@ def moved(before: Report, after: Report, moves: list[Move], markdown: bool) -> s
     out.heading("Dependencies that changed")
     old = {d.name: d for d in before.dependencies}
     out.table(
-        ["Dependency", "Exposure (% of TVL)", "Loss if it breaks (% of junior)", "Status"],
+        ["Dependency", "Exposure (% of TVL)", "Loss if it breaks (% of junior capital)", "Status"],
         [
             [
                 d.name,
@@ -151,10 +151,10 @@ def moved(before: Report, after: Report, moves: list[Move], markdown: bool) -> s
 
 
 def _details(out: "_Out") -> None:
-    r, numbers = out.report, out.report.numbers
+    r = out.report
     out.heading("Worst-case scenarios (rule 3)")
     out.table(
-        ["Scenario", "Loss (% of junior)", "Picked"],
+        ["Scenario", "Loss (% of junior capital)", "Picked"],
         [
             [
                 s.name,
@@ -164,27 +164,6 @@ def _details(out: "_Out") -> None:
             for s in r.scenarios
         ],
     )
-    out.heading("Reliable yield (rules 4 and 11)")
-    rows = [[kind, out.amount(amount), out.amount(yearly)] for kind, (amount, yearly) in r.reliable.items()]
-    rows.append(
-        [
-            "total",
-            out.amount(sum(a for a, _ in r.reliable.values())),
-            out.amount(sum(y for _, y in r.reliable.values())),
-        ]
-    )
-    out.table(["Yield type", "Amount", "Reliable yield a year"], rows, right=(1, 2))
-    cover = numbers.reliable_yield_min_cover
-    notes = [f"Yield we owe: {out.amount(r.owed)} a year. Rule 4 needs {cover:g}x that: {out.amount(cover * r.owed)}."]
-    if r.break_even_low is not None and r.break_even_low <= 0:
-        notes.append("Break-even 90-day low: none needed, locked and steady yield already pass rule 4.")
-    elif r.break_even_low is not None:
-        notes.append(
-            f"Break-even 90-day low: the variable strategies need to average {r.break_even_low:.2%} for rule 4 to pass."
-        )
-    if r.max_fixed_target is not None and r.vault.fixed.target is not None:
-        notes.append(f"Max fixed target: {r.max_fixed_target:.2%} (now {r.vault.fixed.target:.2%}).")
-    out.notes(notes)
 
 
 def _missing(out: "_Out") -> None:
@@ -208,8 +187,8 @@ def _missing(out: "_Out") -> None:
         ],
     )
     out.paragraph(
-        f"Missing inputs count as 0, except a missing maturity (assumed after the {numbers.locked_in_window_days:g}-day window)"
-        f" and top_fixed_holders (only the {pct(numbers.cash_24h_min)} of fixed tranche part is used)."
+        "Missing inputs count as 0."
+        f" Without top_instant_holders, only the {pct(numbers.cash_24h_min)} of instant money part is used."
     )
 
 
@@ -230,10 +209,19 @@ class _Out:
         r = self.report
         self.heading(f"{r.vault.name} {title} · {r.today}", level=1)
         self.paragraph(
-            f"TVL {self.amount(r.tvl)} {r.vault.asset} · junior {self.amount(r.junior)} ({_share(r.junior, r.tvl)} of TVL)"
+            f"TVL {self.amount(r.tvl)} {r.vault.asset}"
+            f" · tranches {self.amount(r.tranched)} ({_share(r.tranched, r.tvl)} of TVL)"
+            f" · junior capital {self.amount(r.junior_capital)} ({_share(r.junior_capital, r.tranched)} of tranches)"
         )
-        if not r.tranches_add_up:
-            self.paragraph(f"Warning: the tranche sizes add up to {self.amount(r.tranche_sizes)}, not the TVL.")
+        if r.leaving:
+            self.paragraph(f"Not counting {self.amount(r.leaving)} of junior capital in cooldown.")
+        if r.partly_tranched and r.junior > 0:
+            self.paragraph(
+                f"A vault loss of {self.amount(r.junior)} ({_share(r.junior, r.tvl)} of TVL) would use up junior capital,"
+                " so losses below are shown against that."
+            )
+        if r.overbooked:
+            self.paragraph("Warning: the tranches and the locked money outside them add up to more than the TVL.")
 
     def heading(self, text: str, level: int = 2) -> None:
         self.lines += ["", f"{'#' * level} {text}" if self.markdown else text]
@@ -270,15 +258,13 @@ class _Out:
     def value(self, rule: Rule, x: float | None) -> str:
         if x is None:
             return "-"
-        if math.isinf(x):  # e.g. rule 10's limit for a strategy with no dependencies
+        if math.isinf(x):  # e.g. rule 9's limit for a strategy with no dependencies
             return "no limit"
         whole = self._whole(rule)
         if whole:
             return self.share(x, whole[0])
         if rule.unit == "share":
             return f"{x:.1%}"
-        if rule.unit == "rate":
-            return f"{x:.2%}"
         if rule.unit == "days":
             return f"{x:g} days"
         return self.amount(x)
@@ -297,9 +283,9 @@ class _Out:
         """What the rule's amounts are a share of."""
         r = self.report
         return {
-            "junior": (r.junior, "junior"),
+            "junior": (r.junior, "junior capital"),
             "tvl": (r.tvl, "TVL"),
-            "fixed": (r.vault.fixed.size, "fixed tranche"),
+            "instant": (r.instant, "instant money"),
         }.get(rule.unit)
 
     def _block(self, lines: list[str]) -> None:
