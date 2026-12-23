@@ -1,8 +1,8 @@
-# ytranche-allocations
+# tranche-allocations
 
-Allocation Guidelines for yTranche.
+Allocation guidelines for tranched Yearn V3 vaults.
 
-Checks a yTranche vault (yvUSD, yvETH) against the [allocation guidelines](GUIDELINES.md). It runs the 9 rules on the vault's strategies, answers "what if I move X from A to B?", and shows how much each strategy can hold. The loss limits are a % of junior capital (the junior and equity tranches together).
+Checks a tranched vault (yvUSD, yvETH) against the [allocation guidelines](GUIDELINES.md). It runs the 9 rules on the vault's strategies, answers "what if I move X from A to B?", and shows how much each strategy can hold. The loss limits are a % of junior capital (the junior and equity tranches together).
 
 The checker reads everything from the YAML files in [`config/`](config/). [`sync`](#sync) keeps the numbers in [`config/vaults/yvusd.yaml`](config/vaults/yvusd.yaml) current from the chain.
 
@@ -13,9 +13,9 @@ When a rule changes in [`GUIDELINES.md`](GUIDELINES.md), update [`config/rules.y
 Only Docker is needed.
 
 ```bash
-git clone https://github.com/johnnyonline/ytranche-allocations.git
-cd ytranche-allocations
-docker build -t ytranche-allocations .   # again after changing dependencies
+git clone https://github.com/johnnyonline/tranche-allocations.git
+cd tranche-allocations
+docker build -t tranche-allocations .   # again after changing dependencies
 ```
 
 ## Usage
@@ -23,10 +23,10 @@ docker build -t ytranche-allocations .   # again after changing dependencies
 ```shell
 # Full report: rules, dependencies, details and missing data.
 # The -v mount runs it on your working copy, so config and code edits need no rebuild.
-docker run --rm -v "$PWD:/app" ytranche-allocations yvusd
+docker run --rm -v "$PWD:/app" tranche-allocations yvusd
 
 # Shorter: alias it once
-alias allocations='docker run --rm -v "$PWD:/app" ytranche-allocations'
+alias allocations='docker run --rm -v "$PWD:/app" tranche-allocations'
 
 # How much each strategy can hold
 allocations yvusd --caps
@@ -63,7 +63,7 @@ A [GitHub Action](.github/workflows/sync.yml) runs it every hour and commits the
 
 ```shell
 # Run it yourself, with a mainnet RPC in ETH_RPC_URL
-alias allocations-sync='docker run --rm -e ETH_RPC_URL -v "$PWD:/app" --entrypoint python ytranche-allocations -m sync'
+alias allocations-sync='docker run --rm -e ETH_RPC_URL -v "$PWD:/app" --entrypoint python tranche-allocations -m sync'
 allocations-sync yvusd
 
 # Show what would change and write nothing
@@ -241,13 +241,13 @@ These are decisions [the guidelines](GUIDELINES.md) don't spell out.
 Format and lint code with ruff:
 ```bash
 # Format code
-docker run --rm -v "$PWD:/app" --entrypoint ruff ytranche-allocations format .
+docker run --rm -v "$PWD:/app" --entrypoint ruff tranche-allocations format .
 
 # Lint code (also fixes what it can, since pyproject.toml sets fix = true)
-docker run --rm -v "$PWD:/app" --entrypoint ruff ytranche-allocations check .
+docker run --rm -v "$PWD:/app" --entrypoint ruff tranche-allocations check .
 ```
 
 Type checking with mypy:
 ```bash
-docker run --rm -v "$PWD:/app" --entrypoint mypy ytranche-allocations allocations sync
+docker run --rm -v "$PWD:/app" --entrypoint mypy tranche-allocations allocations sync
 ```
