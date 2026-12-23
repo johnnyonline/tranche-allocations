@@ -1,11 +1,11 @@
 """Loads the YAML config into plain dataclasses.
 
-This is the only place that reads data. To swap a config value for an onchain read later,
-fill it in here and nothing else has to change.
+This is the only place the checker reads data. Numbers from the chain get into the YAML through `sync`.
 """
 
 import datetime as dt
 import math
+import re
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,7 @@ DEFAULT_EXIT_DAYS = {"instant": 0.0, "lending": 1.0, "dex": 1.0, "other_chain": 
 STRATEGY_FIELDS = (
     "id",
     "name",
+    "address",
     "amount",
     "leverage",
     "exit_discount",
@@ -38,6 +39,8 @@ STRATEGY_FIELDS = (
 VAULT_FIELDS = (
     "name",
     "asset",
+    "as_of",
+    "contracts",
     "idle",
     "tranches",
     "locked_outside_tranches",
@@ -96,6 +99,7 @@ class Use:
 class Strategy:
     id: str
     name: str
+    address: str | None  # where sync reads it
     amount: float
     leverage: float
     exit_discount: float
@@ -124,9 +128,31 @@ class Scenario:
 
 
 @dataclass
+class AsOf:
+    """When sync read the numbers from the chain."""
+
+    block: int
+    time: dt.datetime  # UTC
+
+
+@dataclass
+class Contracts:
+    """Where sync reads the numbers from."""
+
+    vault: str
+    senior: str
+    junior: str
+    equity: str
+    locked: str | None  # the vault's locked variant, e.g. Locked yvUSD
+    since_block: int  # the vault's first block: logs are read from here
+
+
+@dataclass
 class Vault:
     name: str
     asset: str
+    as_of: AsOf | None
+    contracts: Contracts | None
     idle: float
     senior: float  # tranche sizes
     junior: float
@@ -222,6 +248,8 @@ def _vault(data: Any, where: str, dependencies: dict[str, Dependency]) -> Vault:
     return Vault(
         name=f.text("name"),
         asset=f.text("asset"),
+        as_of=_as_of(f.get("as_of", None), where),
+        contracts=_contracts(f.get("contracts", None), where),
         idle=f.number("idle"),
         senior=tranches.number("senior"),
         junior=tranches.number("junior"),
@@ -234,6 +262,35 @@ def _vault(data: Any, where: str, dependencies: dict[str, Dependency]) -> Vault:
         loss_report_days=f.maybe("loss_report_days"),
         strategies=strategies,
         scenarios=[_scenario(s, where, dependencies) for s in f.items("scenarios")],
+    )
+
+
+def _as_of(data: Any, where: str) -> AsOf | None:
+    if data is None:
+        return None
+    f = _Fields(data, f"{where} as_of", ("block", "time"))
+    block, time = f.get("block"), f.get("time")
+    if block is None or time is None:  # not synced yet
+        return None
+    try:
+        read = time if isinstance(time, dt.datetime) else dt.datetime.fromisoformat(str(time))
+    except ValueError:
+        raise ConfigError(f"{f.where}: 'time' must be a time like 2026-01-31T12:00:00Z, got {time!r}") from None
+    utc = read.replace(tzinfo=dt.UTC) if read.tzinfo is None else read.astimezone(dt.UTC)
+    return AsOf(f.whole("block"), utc)
+
+
+def _contracts(data: Any, where: str) -> Contracts | None:
+    if data is None:
+        return None
+    f = _Fields(data, f"{where} contracts", tuple(field.name for field in fields(Contracts)))
+    return Contracts(
+        vault=f.address("vault"),
+        senior=f.address("senior"),
+        junior=f.address("junior"),
+        equity=f.address("equity"),
+        locked=f.maybe_address("locked"),
+        since_block=f.whole("since_block"),
     )
 
 
@@ -250,6 +307,7 @@ def _strategy(data: Any, where: str, dependencies: dict[str, Dependency]) -> Str
     return Strategy(
         id=f.text("id"),
         name=f.text("name"),
+        address=f.maybe_address("address"),
         amount=f.number("amount"),
         leverage=f.number("leverage", 1.0),
         exit_discount=f.number("exit_discount", 0.0),
@@ -344,11 +402,28 @@ class _Fields:
             raise ConfigError(f"{self.where}: '{key}' can't be null")
         return value
 
+    def whole(self, key: str) -> int:
+        """A whole number that isn't negative, like a block number."""
+        value = self.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ConfigError(f"{self.where}: '{key}' must be a whole number, got {value!r}")
+        return int(value)
+
     def text(self, key: str) -> str:
         value = self.get(key)
         if not isinstance(value, str) or not value:
             raise ConfigError(f"{self.where}: '{key}' must be text, got {value!r}")
         return value
+
+    def address(self, key: str) -> str:
+        """A contract address. It has to be in quotes, since YAML reads a bare 0x... as a number."""
+        value = self.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", value):
+            raise ConfigError(f"{self.where}: '{key}' must be an address in quotes, like \"0x…\", got {value!r}")
+        return value
+
+    def maybe_address(self, key: str) -> str | None:
+        return None if self.get(key, None) is None else self.address(key)
 
     def choice(self, key: str, options: tuple[str, ...]) -> str:
         value = self.get(key)

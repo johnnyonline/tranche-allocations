@@ -1,59 +1,99 @@
 # Amounts are in the vault's asset. Use null for unknown inputs.
+# Sync keeps the numbers it can read from the chain current (see the README), so don't edit those by hand.
 name: yvUSD
 asset: USD
+as_of:                           # when sync last read the chain
+  block: 26672814
+  time: "2026-12-20T16:34:23Z"
+contracts:                       # where sync reads
+  vault: "0x696d02Db93291651ED510704c9b286841d506987"
+  senior: "0x499281d14460Da525330B4E0B9a04C9F9f586f87"   # yvUSDs
+  junior: "0x7c31B025d8DaFE1b1034b270E83FC039299A4a46"   # yvUSDj
+  equity: "0x650eaAA9De9A1E36e94c4441c46eDD6a53D257A8"   # yvUSDe
+  locked: "0xAaaFEa48472f77563961Cdb53291DEDfB46F9040"   # Locked yvUSD
+  since_block: 24271831          # the vault's first block: logs are read from here
 idle: 0
-# TODO: real tranche sizes. For now a made-up 80/15/5 split of the whole vault.
 tranches:
-  senior: 9402400                # yvUSDs, no cooldown
-  junior: 1762950                # yvUSDj, 14-day cooldown
-  equity: 587650                 # yvUSDe, 30-day cooldown, takes losses first
-locked_outside_tranches: 0       # TODO: in the vault with a cooldown but outside the tranches (Locked yvUSD)
+  senior: 1000                   # yvUSDs, no cooldown
+  junior: 150                    # yvUSDj, 14-day cooldown
+  equity: 50                     # yvUSDe, 30-day cooldown, takes losses first
+locked_outside_tranches: 4276611  # in the vault with a cooldown but outside the tranches (Locked yvUSD)
 junior_withdrawals_in_cooldown: 0   # junior and equity shares cooling down or in their withdrawal window
-withdrawals_due_7d: 0            # junior, equity and Locked yvUSD withdrawals due in the next 7 days
-top_instant_holders: null        # TODO: the 3 biggest holders of the senior tranche or of yvUSD directly
+withdrawals_due_7d: 9962         # junior, equity and Locked yvUSD withdrawals due in the next 7 days
+top_instant_holders: 6236652     # the 3 biggest holders of the senior tranche or of yvUSD directly
 junior_cooldown_days: 14         # the shortest cooldown below the senior
 loss_report_days: 7              # TODO: how long until a loss shows up in the tranches' reports
 
-# All risk scores and the loop's leverage are placeholder guesses.
 strategies:
+  - id: yvusds_1
+    name: USDC to yvUSDS-1 Depositor
+    address: "0x31c92Fe1DEF31e0a280f5a1BB7b30b4BB4B072A0"
+    amount: 7860338
+    cash: instant                # TODO: confirm. It's the vault's buffer: USDS through the PSM into yvUSDS-1
+    dependencies: [sky, spark]   # TODO: follows yvUSDS-1, which is all in Spark USDS Compounder today
+
   - id: morpho_og
     name: Morpho Yearn OG USDC Compounder
-    amount: 7070000
+    address: "0x0e297dE4005883C757c9F09fdF7cF1363C20e626"
+    amount: 1350871
     cash: lending
-    withdrawable_now: null       # TODO
+    withdrawable_now: 1350871
     dependencies: [morpho]       # TODO: add each market's collateral as {name, weight, role: collateral}
 
   - id: grove_usds
     name: USDC to Grove USDS Compounder
-    amount: 1000000
+    address: "0xcaDf62b59406a05754581c31C04f8f7B54AF1e6e"
+    amount: 1731
     cash: instant                # TODO: confirm same-day exit
     dependencies: [grove, sky]
 
   - id: katana_yvusdc
     name: Katana yvUSDC Compounder
-    amount: 931000
+    address: "0xc5b16E7eFe1CA05714477b8edcAb4deE9b93a27C"
+    amount: 940732
     cash: other_chain
     after_bridge: lending
-    withdrawable_now: null       # TODO
+    withdrawable_now: null       # TODO: needs a read on Katana
     dependencies: [katana, morpho]   # TODO: confirm it allocates to Morpho vaults on Katana
 
   - id: stcusd_loop
     name: stcUSD/USDC Pawn Broker Looper
-    amount: 890000
-    leverage: 4                  # TODO: confirm
+    address: "0xd362efC75Ef1879f37A900823495f402CfdB0986"
+    amount: 838358
+    leverage: 8.01
     cash: dex
     sellable_24h: null           # TODO
     dependencies: [cap, pawn_broker]
 
+  - id: siusd_flex_loop
+    name: siUSD/USDC Flex Looper
+    address: "0x763907dF6CE37BAEf1b7EAf7E67E43Ac59578568"
+    amount: 782577
+    leverage: 7.99
+    cash: dex
+    sellable_24h: null           # TODO
+    dependencies: [infinifi, flex]
+
+  - id: stcusd_flex_loop
+    name: stcUSD/USDC Flex Looper
+    address: "0xFd9494bFB528a1F63bB3C29682857BBcF829a820"
+    amount: 71220
+    leverage: 7.99
+    cash: dex
+    sellable_24h: null           # TODO
+    dependencies: [cap, flex]
+
   - id: susds
     name: USDC To sUSDS Depositor
-    amount: 872000
+    address: "0xdA2f1B3CBa732d779cfF56f0cF9d3Bc8AEA6Cd8D"
+    amount: 0
     cash: instant
     dependencies: [sky]
 
   - id: pt_susds
     name: sUSDS Pendle PT Maxi
-    amount: 581000
+    address: "0x2dF6c1602528dE8B8A5C72Baf6E70295b3A64142"
+    amount: 0
     cash: dex
     sellable_24h: null           # TODO
     tags: [pt]
@@ -61,7 +101,8 @@ strategies:
 
   - id: pt_usd3
     name: USD3 Pendle PT Maxi
-    amount: 409000
+    address: "0x62ebE2ca290DB3B649c390847f8204196771B438"
+    amount: 670476
     cash: dex
     sellable_24h: null           # TODO
     tags: [pt]
