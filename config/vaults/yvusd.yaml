@@ -3,8 +3,8 @@
 name: yvUSD
 asset: USD
 as_of:                           # when sync last read the chain
-  block: 26691375
-  time: "2026-12-23T06:42:11Z"
+  block: 26691475
+  time: "2026-12-23T07:02:23Z"
 contracts:                       # where sync reads
   vault: "0x696d02Db93291651ED510704c9b286841d506987"
   senior: "0x499281d14460Da525330B4E0B9a04C9F9f586f87"   # yvUSDs
@@ -17,10 +17,10 @@ tranches:
   senior: 1001                   # yvUSDs, no cooldown
   junior: 150                    # yvUSDj, 14-day cooldown
   equity: 50                     # yvUSDe, 30-day cooldown, takes losses first
-locked_outside_tranches: 4325841  # in the vault with a cooldown but outside the tranches (Locked yvUSD)
+locked_outside_tranches: 4325852  # in the vault with a cooldown but outside the tranches (Locked yvUSD)
 junior_withdrawals_in_cooldown: 0   # junior and equity shares cooling down or in their withdrawal window
 withdrawals_due_7d: 3024         # junior, equity and Locked yvUSD withdrawals due in the next 7 days
-top_instant_holders: 6305223     # the 3 biggest holders of the senior tranche or of yvUSD directly
+top_instant_holders: 6305239     # the 3 biggest holders of the senior tranche or of yvUSD directly
 junior_cooldown_days: 14         # the shortest cooldown below the senior
 loss_report_days: 7              # TODO: how long until a loss shows up in the tranches' reports
 
@@ -28,7 +28,7 @@ strategies:
   - id: yvusds_1
     name: USDC to yvUSDS-1 Depositor
     address: "0x31c92Fe1DEF31e0a280f5a1BB7b30b4BB4B072A0"
-    amount: 8110552
+    amount: 8107784
     cash: instant                # TODO: confirm. It's the vault's buffer: USDS through the PSM into yvUSDS-1
     dependencies: [sky, spark]   # TODO: follows yvUSDS-1, which is all in Spark USDS Compounder today
 
