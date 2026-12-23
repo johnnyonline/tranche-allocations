@@ -1,4 +1,4 @@
-# Allocation Guidelines: yTranche
+# Allocation Guidelines: tranched vaults
 
 ## Principle
 Junior capital is the risk budget.

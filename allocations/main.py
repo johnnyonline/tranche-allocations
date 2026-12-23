@@ -8,7 +8,7 @@ from allocations import checks, config, report
 
 def run() -> None:
     parser = argparse.ArgumentParser(
-        prog="python -m allocations", description="Check a yTranche vault against the allocation guidelines."
+        prog="python -m allocations", description="Check a tranched vault against the allocation guidelines."
     )
     parser.add_argument("vault", help="a vault in config/vaults, e.g. yvusd")
     parser.add_argument(

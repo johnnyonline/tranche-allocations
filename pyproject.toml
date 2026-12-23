@@ -1,7 +1,7 @@
 [project]
-name = "ytranche-allocations"
+name = "tranche-allocations"
 version = "0.1.0"
-description = "Allocation Guidelines for yTranche"
+description = "Allocation guidelines for tranched Yearn V3 vaults"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
