@@ -1,0 +1,51 @@
+name: Sync
+
+# Reads the chain and commits the numbers to config/vaults, so main is never more than about an hour old.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: |
+          curl -Ls https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Set up project
+        run: |
+          uv venv
+          source .venv/bin/activate
+          uv sync
+
+      - name: Read the chain
+        env:
+          ETH_RPC_URL: ${{ secrets.ETH_RPC_URL }}
+        run: |
+          source .venv/bin/activate
+          python -m sync yvusd
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add config/vaults
+          git diff --cached --quiet || (git commit -m "chore: sync yvusd" && git push)

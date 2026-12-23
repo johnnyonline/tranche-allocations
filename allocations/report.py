@@ -213,6 +213,9 @@ class _Out:
             f" · tranches {self.amount(r.tranched)} ({_share(r.tranched, r.tvl)} of TVL)"
             f" · junior capital {self.amount(r.junior_capital)} ({_share(r.junior_capital, r.tranched)} of tranches)"
         )
+        if r.vault.as_of:
+            read = r.vault.as_of
+            self.paragraph(f"Read from the chain at block {read.block:,} · {read.time:%Y-%m-%d %H:%M} UTC.")
         if r.leaving:
             self.paragraph(f"Not counting {self.amount(r.leaving)} of junior capital in cooldown.")
         if r.partly_tranched and r.junior > 0:

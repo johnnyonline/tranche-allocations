@@ -4,7 +4,7 @@ Allocation Guidelines for yTranche.
 
 Checks a yTranche vault (yvUSD, yvETH) against the [allocation guidelines](GUIDELINES.md). It runs the 9 rules on the vault's strategies, answers "what if I move X from A to B?", and shows how much each strategy can hold. The loss limits are a % of junior capital (the junior and equity tranches together).
 
-v1 reads everything from the YAML files in [`config/`](config/). Nothing is read onchain yet.
+The checker reads everything from the YAML files in [`config/`](config/). [`sync`](#sync) keeps the numbers in [`config/vaults/yvusd.yaml`](config/vaults/yvusd.yaml) current from the chain.
 
 When a rule changes in [`GUIDELINES.md`](GUIDELINES.md), update [`config/rules.yaml`](config/rules.yaml) to match.
 
@@ -55,6 +55,44 @@ Statuses:
 - **Needs data**: the rule fails with missing inputs counted as 0, but it could pass once they're filled in.
 - **n/a**: nothing to check, e.g. no new strategies for rule 9.
 
+## Sync
+
+`sync` reads a vault's live numbers from the chain and writes them into its file in `config/vaults/`.
+
+A [GitHub Action](.github/workflows/sync.yml) runs it every hour and commits the result to `main`. "Run workflow" on the Actions tab runs it right away. It needs the repo secret `ETH_RPC_URL`.
+
+```shell
+# Run it yourself, with a mainnet RPC in ETH_RPC_URL
+alias allocations-sync='docker run --rm -e ETH_RPC_URL -v "$PWD:/app" --entrypoint python ytranche-allocations -m sync'
+allocations-sync yvusd
+
+# Show what would change and write nothing
+allocations-sync yvusd --dry-run
+
+# Read at a given block instead of the latest
+allocations-sync yvusd --block 26671190
+```
+
+What it fills in, all read at one block:
+
+| Field | Read as |
+|---|---|
+| `as_of` | the block and its time |
+| `idle` | the vault's `totalIdle()` |
+| strategy `amount` | the vault's debt in the strategy |
+| strategy `leverage` | `getCurrentLeverageRatio()`, for loopers that hold debt |
+| strategy `withdrawable_now` | `maxWithdraw(vault)`, for `cash: lending` |
+| `tranches` | what the vault shares each tranche holds are worth |
+| `locked_outside_tranches` | what the vault shares the locked variant holds are worth |
+| `junior_withdrawals_in_cooldown` | junior and equity shares cooling down or in their withdrawal window |
+| `withdrawals_due_7d` | those shares, plus the locked variant's, that can leave within 7 days |
+| `top_instant_holders` | the 3 biggest holders of the vault's shares and the senior tranche's |
+
+- It doesn't measure `sellable_24h`, or `withdrawable_now` on another chain. Those stay as they are in the file.
+- It only replaces values on lines that are already there, so every value it fills needs its own line. Everything else in the file stays as it is.
+- If anything fails, it writes nothing. A strategy that holds debt but isn't in the file is a failure, so add a strategy to the file before it gets debt.
+- A line it fills in loses its `TODO` or `placeholder` comment.
+
 ## Config
 
 ```
@@ -65,6 +103,8 @@ config/
 ```
 
 Use `null` for inputs we don't know yet. The report lists every null that affected a result under "Missing data". Unknown fields are an error, so a typo like `leverge: 4` fails loudly instead of being ignored.
+
+Mark a value that's still a guess with a `# TODO` or `# placeholder` comment on its line, and remove the comment once the value is real.
 
 ### Change a rule number
 
@@ -88,7 +128,8 @@ Add an entry under `strategies:` in the vault's file:
 ```yaml
   - id: pt_susde                 # used by --move; must be unique, and not "idle"
     name: sUSDe Pendle PT Maxi
-    amount: 500000               # what the vault has in it
+    address: "0x…"               # where sync reads it; in quotes, since YAML reads a bare 0x… as a number
+    amount: 500000               # what the vault has in it; sync keeps it current
     cash: dex                    # instant | lending | dex | other_chain | locked
     sellable_24h: null           # dex only: what we'd get back within 24h losing at most dex_max_loss
     added: 2026-10-20            # optional: rule 9 applies for new_strategy_weeks after this
@@ -103,11 +144,12 @@ Add an entry under `strategies:` in the vault's file:
 | Field | Needed | Notes |
 |---|---|---|
 | `id`, `name`, `amount`, `cash`, `dependencies` | always | |
+| `address` | for sync | Sync fails while a strategy in the file has none. |
 | `withdrawable_now` | `cash: lending` | |
 | `sellable_24h` | `cash: dex` | |
 | `after_bridge` | `cash: other_chain` | `instant`, `lending` or `dex`. Then give that type's field (`withdrawable_now` or `sellable_24h`). |
 | `exit_days` | `cash: locked` | Optional otherwise. Defaults: instant 0, lending 1, dex 1, other_chain 2. |
-| `leverage`, `exit_discount` | optional | defaults 1 and 0 |
+| `leverage`, `exit_discount` | optional | Defaults 1 and 0. A looper needs a `leverage` line, which sync fills in. |
 | `added`, `tags` | optional | |
 
 A field marked "needed" must be there. If it's a number, it can be `null` while unknown. `after_bridge` always needs a value.
@@ -128,12 +170,15 @@ Add an entry under `scenarios:` in the vault's file. Each shock hits either a de
 
 Copy `config/vaults/yvusd.yaml` to e.g. `config/vaults/yveth.yaml`, fill it in, and run `python -m allocations yveth`. Amounts are in the vault's own asset.
 
+`as_of`, `contracts` and each strategy's `address` are only there for sync, so leave them out for a vault that's filled in by hand. To have a vault synced, give it a `contracts` block (the vault, its three tranches, its locked variant if it has one, and the vault's first block) and add it to [the workflow](.github/workflows/sync.yml). A vault without tranches can't be synced yet.
+
 ## Code
 
-- [`allocations/config.py`](allocations/config.py): loads and validates the config. It's the only place that reads data, so onchain reads (balances, tranche sizes, the junior cooldown queue, ...) can replace config values here one at a time.
+- [`allocations/config.py`](allocations/config.py): loads and validates the config. It's the only place the checker reads data.
 - [`allocations/checks.py`](allocations/checks.py): the math (rules 1 to 9, caps, `--move`).
 - [`allocations/report.py`](allocations/report.py): plain-text and markdown output.
 - [`allocations/main.py`](allocations/main.py): the command line.
+- [`sync/chain.py`](sync/chain.py): reads the chain. [`sync/write.py`](sync/write.py): puts the numbers into the YAML. [`sync/main.py`](sync/main.py): its command line.
 
 ## Assumptions
 
@@ -180,6 +225,17 @@ These are decisions [the guidelines](GUIDELINES.md) don't spell out.
 - The 1% tolerance for "the tranches are the whole vault" is a constant in `checks.py`. It isn't one of the guidelines' numbers, so it's not in `rules.yaml`.
 - Amounts print as whole numbers when TVL is 100,000 or more, and with 2 decimals below that (for ETH-sized books).
 
+**Sync**
+- Everything is read at one block, 3 behind the latest, so the numbers fit together.
+- A strategy's amount is the vault's debt in it, which is what the vault's own TVL counts. Profit or loss the strategy hasn't reported yet isn't in it.
+- A tranche's size is what the vault shares it holds are worth now, not its `totalAssets()`, which only moves at a report.
+- A cooldown counts from when it starts until its withdrawal window closes. "Due within 7 days" means the shares can leave now or will be able to within 7 days.
+- For the 3 biggest holders, a contract counts as one holder. The tranches, the locked variant and the vault itself are left out, and a holder's vault shares and senior shares are added together.
+- `leverage` is only read while the looper holds debt. An empty looper keeps the number in the file.
+- Strategies that aren't in the file are ignored while together they hold less than a millionth of the vault.
+- Holders, strategies and cooldowns are found in the logs since `since_block`. If the logs don't add up to the vault's debt or to the supply of its shares, sync fails.
+- Amounts are written in whole units for assets with up to 8 decimals, and with 4 decimals otherwise.
+
 ## Code Style
 
 Format and lint code with ruff:
@@ -193,5 +249,5 @@ docker run --rm -v "$PWD:/app" --entrypoint ruff ytranche-allocations check .
 
 Type checking with mypy:
 ```bash
-docker run --rm -v "$PWD:/app" --entrypoint mypy ytranche-allocations allocations
+docker run --rm -v "$PWD:/app" --entrypoint mypy ytranche-allocations allocations sync
 ```
