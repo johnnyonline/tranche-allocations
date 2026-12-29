@@ -3,8 +3,8 @@
 name: yvUSD
 asset: USD
 as_of:                           # when sync last read the chain
-  block: 26732817
-  time: "2026-12-29T01:52:47Z"
+  block: 26735105
+  time: "2026-12-29T09:33:47Z"
 contracts:                       # where sync reads
   vault: "0x696d02Db93291651ED510704c9b286841d506987"
   senior: "0x499281d14460Da525330B4E0B9a04C9F9f586f87"   # yvUSDs
@@ -17,10 +17,10 @@ tranches:
   senior: 1002                   # yvUSDs, no cooldown
   junior: 150                    # yvUSDj, 14-day cooldown
   equity: 50                     # yvUSDe, 30-day cooldown, takes losses first
-locked_outside_tranches: 4393791  # in the vault with a cooldown but outside the tranches (Locked yvUSD)
+locked_outside_tranches: 4393985  # in the vault with a cooldown but outside the tranches (Locked yvUSD)
 junior_withdrawals_in_cooldown: 0   # junior and equity shares cooling down or in their withdrawal window
 withdrawals_due_7d: 3114         # junior, equity and Locked yvUSD withdrawals due in the next 7 days
-top_instant_holders: 6319183     # the 3 biggest holders of the senior tranche or of yvUSD directly
+top_instant_holders: 6319461     # the 3 biggest holders of the senior tranche or of yvUSD directly
 junior_cooldown_days: 14         # the shortest cooldown below the senior
 loss_report_days: 7              # TODO: how long until a loss shows up in the tranches' reports
 
@@ -69,7 +69,7 @@ strategies:
     name: siUSD/USDC Flex Looper
     address: "0x763907dF6CE37BAEf1b7EAf7E67E43Ac59578568"
     amount: 926884
-    leverage: 7.98
+    leverage: 7.97
     cash: dex
     sellable_24h: null           # TODO
     dependencies: [infinifi, flex]
@@ -77,7 +77,7 @@ strategies:
   - id: stcusd_flex_loop
     name: stcUSD/USDC Flex Looper
     address: "0xFd9494bFB528a1F63bB3C29682857BBcF829a820"
-    amount: 71220
+    amount: 71223
     leverage: 7.99
     cash: dex
     sellable_24h: null           # TODO
