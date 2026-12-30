@@ -3,8 +3,8 @@
 name: yvUSD
 asset: USD
 as_of:                           # when sync last read the chain
-  block: 26741304
-  time: "2026-12-30T06:23:35Z"
+  block: 26743910
+  time: "2026-12-30T15:07:59Z"
 contracts:                       # where sync reads
   vault: "0x696d02Db93291651ED510704c9b286841d506987"
   senior: "0x499281d14460Da525330B4E0B9a04C9F9f586f87"   # yvUSDs
@@ -12,15 +12,15 @@ contracts:                       # where sync reads
   equity: "0x650eaAA9De9A1E36e94c4441c46eDD6a53D257A8"   # yvUSDe
   locked: "0xAaaFEa48472f77563961Cdb53291DEDfB46F9040"   # Locked yvUSD
   since_block: 24271831          # the vault's first block: logs are read from here
-idle: 376861
+idle: 386325
 tranches:
   senior: 1002                   # yvUSDs, no cooldown
   junior: 150                    # yvUSDj, 14-day cooldown
   equity: 50                     # yvUSDe, 30-day cooldown, takes losses first
-locked_outside_tranches: 4445124  # in the vault with a cooldown but outside the tranches (Locked yvUSD)
+locked_outside_tranches: 4457179  # in the vault with a cooldown but outside the tranches (Locked yvUSD)
 junior_withdrawals_in_cooldown: 0   # junior and equity shares cooling down or in their withdrawal window
-withdrawals_due_7d: 98           # junior, equity and Locked yvUSD withdrawals due in the next 7 days
-top_instant_holders: 6630747     # the 3 biggest holders of the senior tranche or of yvUSD directly
+withdrawals_due_7d: 206          # junior, equity and Locked yvUSD withdrawals due in the next 7 days
+top_instant_holders: 6631115     # the 3 biggest holders of the senior tranche or of yvUSD directly
 junior_cooldown_days: 14         # the shortest cooldown below the senior
 loss_report_days: 7              # TODO: how long until a loss shows up in the tranches' reports
 
@@ -68,8 +68,8 @@ strategies:
   - id: siusd_flex_loop
     name: siUSD/USDC Flex Looper
     address: "0x763907dF6CE37BAEf1b7EAf7E67E43Ac59578568"
-    amount: 926884
-    leverage: 7.97
+    amount: 930284
+    leverage: 7.89
     cash: dex
     sellable_24h: null           # TODO
     dependencies: [infinifi, flex]
